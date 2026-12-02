@@ -224,8 +224,9 @@
   @keyframes mb-call { 50% { text-shadow: 0 0 9px var(--mb-glow), 0 0 2px #000; border-color: #ff8796; } }
   @media (prefers-reduced-motion: reduce) { #sound.waiting { animation: none; text-shadow: 0 0 7px var(--mb-glow), 0 0 2px #000; } }
 
-  /* bottom-right GitHub button in the right strip, balancing Information on the left */
-  .gh-link { margin-top: auto; display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px 7px;
+  /* bottom-right links in the right strip, balancing Information on the left */
+  .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
+  .gh-link { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px 7px;
     font: italic 1rem/1.25 var(--mb-serif); color: var(--mb-dim); text-decoration: none; cursor: pointer;
     background: linear-gradient(#0d0204, #000); border: 2px solid var(--mb-edge); border-radius: 6px;
     box-shadow: 0 0 0 1px #000, 0 4px 16px rgb(0 0 0 / .45); text-shadow: 0 1px 0 #000;
@@ -235,6 +236,35 @@
   .gh-link:hover, .gh-link:focus-visible { color: #fff; outline: none; text-shadow: 0 0 7px var(--mb-glow), 0 0 2px #000;
     background: linear-gradient(90deg, rgb(160 12 32 / .7), rgb(12 2 4 / .95) 75%); }
   .gh-link:hover .gh-arrow, .gh-link:focus-visible .gh-arrow { opacity: 1; transform: translate(1px, -1px); }
+
+  /* Tsukihime Remake link styled with arcueid.date's midnight-blue & ice-cyan palette */
+  .tsuki-link { display: flex; align-items: center; gap: 7px; width: 100%; min-block-size: 40px; padding: 7px 9px 8px;
+    font: italic 600 .88rem/1.22 Georgia, var(--mb-serif); color: #f2f6f8; text-decoration: none; cursor: pointer;
+    background: linear-gradient(90deg, rgb(0 7 21 / .94), rgb(14 75 132 / .82) 50%, rgb(0 7 21 / .94));
+    border: 2px solid rgb(191 238 255 / .78); border-radius: 6px;
+    box-shadow: 0 0 0 1px #000, inset 0 1px 0 rgb(255 255 255 / .2), 0 0 14px rgb(64 200 255 / .25), 0 4px 16px rgb(0 0 0 / .5);
+    text-shadow: 0 0 8px rgb(110 195 255 / .95), 0 1px 2px rgb(0 0 0 / .9);
+    transition: color .14s, border-color .14s, box-shadow .14s, text-shadow .14s; }
+  .tsuki-link > span:not(.tsuki-arrow) { text-wrap: balance; }
+  .tsuki-link svg { width: 16px; height: 16px; flex: none; fill: #bfeeff;
+    filter: drop-shadow(0 0 5px rgb(112 255 255 / .75)) drop-shadow(0 1px 1px #000); }
+  .tsuki-link .tsuki-arrow { margin-left: auto; font-style: normal; font-size: .85rem; color: #bfeeff; opacity: .82;
+    transition: opacity .14s, transform .14s; }
+  .tsuki-link:hover, .tsuki-link:focus-visible { color: #fff; border-color: #bfeeff;
+    background: linear-gradient(90deg, rgb(20 62 128 / .96), rgb(14 104 186 / .92) 50%, rgb(20 62 128 / .96));
+    box-shadow: 0 0 0 1px #000, inset 0 1px 0 rgb(255 255 255 / .3), 0 0 18px rgb(112 255 255 / .52), 0 4px 16px rgb(0 0 0 / .5);
+    text-shadow: 0 0 6px rgb(112 255 255 / .95), 0 0 14px rgb(64 200 255 / .65), 0 1px 2px rgb(0 0 0 / .95); }
+  .tsuki-link:focus-visible { outline: 2px solid #bfeeff; outline-offset: 2px; }
+  .tsuki-link:active { background: linear-gradient(90deg, rgb(18 76 148 / .96), rgb(10 116 196 / .94) 50%, rgb(18 76 148 / .96)); }
+  .tsuki-link:hover .tsuki-arrow, .tsuki-link:focus-visible .tsuki-arrow { opacity: 1; transform: translate(1px, -1px); }
+  @media (pointer: coarse) { .tsuki-link { min-block-size: 44px; } }
+  @media (prefers-reduced-motion: reduce) { .tsuki-link, .tsuki-link .tsuki-arrow { transition: none; } }
+  @media (forced-colors: active) {
+    .tsuki-link { background: Canvas; color: LinkText; border-color: LinkText; text-shadow: none; box-shadow: none; }
+    .tsuki-link svg { fill: LinkText; filter: none; }
+    .tsuki-link .tsuki-arrow { color: LinkText; }
+    .tsuki-link:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  }
 
   /* tighten side strip padding slightly on smaller desktop windows so panels stay crisp */
   @media (max-width: 900px) {
@@ -637,11 +667,18 @@
       <h2 class="tab">Player 2</h2>
       <div class="keys-body" data-player="2"></div>
     </section>
-    <a class="gh-link" id="github-link" href="https://github.com/waifwu/meltyreact" target="_blank" rel="noopener noreferrer" aria-label="View on GitHub">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
-      <span>GitHub</span>
-      <span class="gh-arrow" aria-hidden="true">↗</span>
-    </a>
+    <div class="side-foot">
+      <a class="gh-link" id="github-link" href="https://github.com/waifwu/meltyreact" target="_blank" rel="noopener noreferrer" aria-label="View on GitHub">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+        <span>GitHub</span>
+        <span class="gh-arrow" aria-hidden="true">↗</span>
+      </a>
+      <a class="tsuki-link" id="tsukihime-link" href="https://arcueid.date/" target="_blank" rel="noopener noreferrer">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.7 1.7A6.5 6.5 0 1 0 13 12.2 5.6 5.6 0 0 1 9.7 1.7Z"/></svg>
+        <span>Play Tsukihime Remake</span>
+        <span class="tsuki-arrow" aria-hidden="true">↗</span>
+      </a>
+    </div>
   </div>
 </aside>
 <dialog id="mobile-drawer" aria-label="Game menu">
@@ -717,6 +754,11 @@
         <div><dt>Arc Drive</dt><dd><span class="mb-m" aria-hidden="true"><svg class="mb-arr" style="--r:180deg"><use href="#mb-arr"/></svg><svg class="mb-arr" style="--r:135deg"><use href="#mb-arr"/></svg><svg class="mb-arr" style="--r:90deg"><use href="#mb-arr"/></svg><svg class="mb-arr" style="--r:45deg"><use href="#mb-arr"/></svg><svg class="mb-arr"><use href="#mb-arr"/></svg></span><span class="mb-plus" aria-hidden="true">+</span><span class="mb-btn c">C</span></dd></div>
       </dl>
     </details>
+    <a class="tsuki-link" id="md-tsukihime-link" href="https://arcueid.date/" target="_blank" rel="noopener noreferrer">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.7 1.7A6.5 6.5 0 1 0 13 12.2 5.6 5.6 0 0 1 9.7 1.7Z"/></svg>
+      <span>Play Tsukihime Remake</span>
+      <span class="tsuki-arrow" aria-hidden="true">↗</span>
+    </a>
   </div>
 </dialog>
 </body>

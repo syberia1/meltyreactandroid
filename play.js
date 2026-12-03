@@ -18,7 +18,7 @@
 //   sound=0|1            sound off or on (default: on when the game runs in real time, which is
 //                        always the case here except in unattended runs; MBR_SOUND)
 //   mute=1               sound runs, but through a gain of 0 (measurements without speakers)
-//   audioLatency=MS      how far the audio device plays behind the game's mix (default 40)
+//   audioLatency=MS      how far the audio device plays behind the game's mix (default 25; 40 on a touch device)
 //   slice=0              no time slices for the game's loader threads, and nothing of theirs waits
 //                        in the background (MBR_THREAD_SLICE, recompiler/runtime/hle_thread.c): the
 //                        loading screen then stands still while a battle loads, as it used to
@@ -49,7 +49,7 @@ import { createPause } from './lib/pause.js';
 import { setupFullscreen, fullscreenAvailable } from './lib/fullscreen.js';
 import { attachTouchControls, isPhoneLike } from './lib/touch-controls.js';
 import { portStartAppCfg, encodeCfgCfg, firstStartCfgBody, newSeed } from './lib/gamecfg.js';
-import { load as loadControls, keysOf, keyLabel, DIK, PAGE_PAUSE, CHANNEL as CONTROLS_CHANNEL, STORAGE_KEY as CONTROLS_KEY } from './lib/controls-model.js';
+import { load as loadControls, current as currentControls, keysOf, keyLabel, DIK, PAGE_PAUSE, CHANNEL as CONTROLS_CHANNEL, STORAGE_KEY as CONTROLS_KEY } from './lib/controls-model.js';
 
 const params = new URLSearchParams(location.search);
 const $ = (id) => document.getElementById(id);
@@ -450,11 +450,14 @@ function layoutCanvas() {
 
 // ------------------------------------------------------------ latency, in the Information line
 // Input: a key press is handled while the game waits for the display (host_web.c,
-// js_host_frame_wait). The frame boundary after that wait latches it (hle_frame.c: present,
-// then hle_input_frame, then the onFrame report, with no turn of the event loop between them),
-// and the next frame is the first one drawn from it. So the time from the key event (its
-// timeStamp: when the browser received the key) to the next frame's report is the delay from
-// the key to its picture leaving the page; the display shows that at its next refresh, which a
+// js_host_frame_wait). The frame boundary after that wait latches it (hle_frame.c:
+// hle_input_frame, then the onFrame report, with no turn of the event loop between them), and
+// the next frame is the first one drawn from it. That frame goes to the canvas as soon as the
+// game has drawn it, before its own wait (it used to go after it, a display refresh later), and
+// the runtime reports when the browser could first take it: `shown`, the moment the game lets
+// go of the main thread for that wait. So the time from the key event (its timeStamp: when the
+// browser received the key) to `shown` of the next frame is the delay from the key to its
+// picture leaving the page; the display shows that at its next refresh, which a
 // page cannot see. Keyboard only: controllers have no events to time.
 // Sound: how far the audio device plays behind the game's mix, so behind the picture: the
 // worklet's lag (lib/audio-worklet.js) over the last stats, plus the device's own buffer.
@@ -471,11 +474,11 @@ function createLatencyMeter() {
     touch(timeStamp) {
       if (Number.isFinite(timeStamp)) waiting.push(timeStamp);
     },
-    frame(presented, t) {
+    frame(presented, t, shown = t) {
       if (presented) {
         for (const k of latched) {
           if (t - k > 500) continue; // a stall (hidden tab, loading), not a delay
-          samples.push(t - k);
+          samples.push(Math.max(0, shown - k));
           if (samples.length > 8) samples.shift();
         }
       }
@@ -524,7 +527,7 @@ function showLatency(meter, audio) {
 const MOUSE_BUTTONS = { 0: 'A', 2: 'B', 1: 'C' };
 
 function attachMouse(canvas) {
-  const keyOf = (action) => { try { return keysOf(loadControls(), `P1.${action}`)[0] || null; } catch { return null; } };
+  const keyOf = (action) => { try { return keysOf(currentControls(), `P1.${action}`)[0] || null; } catch { return null; } };
   const send = (code, down) => {
     if (code) window.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code, bubbles: true, cancelable: true }));
   };
@@ -610,7 +613,7 @@ function attachExtraKeys() {
   window.addEventListener('keydown', (e) => {
     if (!Object.hasOwn(EXTRA_KEYS, e.code) || !e.isTrusted || e.ctrlKey || e.altKey || e.metaKey) return;
     let c;
-    try { c = loadControls(); } catch { return; }
+    try { c = currentControls(); } catch { return; }
     const k = extraKeyPresses(c, e.code);
     if (!k) return;
     e.preventDefault();
@@ -829,10 +832,10 @@ function makeHost(fs, cfg) {
     frameTimes: cfg.collect ? [] : null, // [frame, presented, ms] triples, flat
     canvasShots: {},
     recent: [],
-    onFrame(frame, presented, t) {
+    onFrame(frame, presented, t, shown = t) {
       host.frames = frame;
       if (host.frameTimes) host.frameTimes.push(frame, presented, t);
-      if (host.latency) host.latency.frame(presented, t);
+      if (host.latency) host.latency.frame(presented, t, shown);
       const r = host.recent;
       r.push(t);
       if (r.length > 120) r.shift();
@@ -927,14 +930,50 @@ function soundUi(a) {
 
 function wireSound(audio, autostart) {
   let startedAt = -1e9;
-  const unlock = () => {
+  // Any gesture on the page starts the sound, and wakes it where the browser stopped it (iOS
+  // Safari's 'interrupted': a call, Control Center, another app). That is three listeners on
+  // every touch, click and key press of the game, so they are there only while a gesture has
+  // something to do. One rule: on the page unless the output is on and its context runs (and
+  // never once it has failed). It is applied whenever either of the two changes: the output's
+  // own state (settle is what wireSound returns, for createAudioOutput's onState: the start
+  // ends some time after the gesture that began it, and a player with a controller makes no
+  // second one), the context's (stopped by a hidden tab, the page's pause or the browser, and
+  // started again by lib/audio.js with no gesture at all), and the page coming back into view.
+  let armed = false, watched = false;
+  const arm = () => {
+    if (armed) return;
+    armed = true;
+    window.addEventListener('pointerdown', unlock, true);
+    window.addEventListener('touchend', unlock, { capture: true, passive: true }); // touchend: iOS Safari
+    window.addEventListener('keydown', unlock, true);
+  };
+  const disarm = () => {
+    if (!armed) return;
+    armed = false;
+    window.removeEventListener('pointerdown', unlock, true);
+    window.removeEventListener('touchend', unlock, true);
+    window.removeEventListener('keydown', unlock, true);
+  };
+  const settle = () => {
+    if (audio.state === 'failed') { disarm(); return; } // no gesture mends it (the sound button says why)
+    const ctx = audio.ctx;
+    if (ctx && !watched) {
+      watched = true;
+      ctx.addEventListener('statechange', settle);
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') settle(); });
+    }
+    if (audio.state === 'on' && ctx && ctx.state === 'running') disarm();
+    else arm();
+  };
+  function unlock() {
     if (audio.state === 'waiting') {
       startedAt = performance.now();
       audio.start();
     } else if (audio.ensureRunning) {
       audio.ensureRunning();
     }
-  };
+    settle();
+  }
   const onButton = () => {
     if (audio.state === 'waiting') {
       startedAt = performance.now();
@@ -950,13 +989,11 @@ function wireSound(audio, autostart) {
   if (mb) mb.addEventListener('click', onButton);
   const md = $('md-sound');
   if (md) md.addEventListener('click', onButton);
-  // any gesture on the page starts it (touchend included for iOS Safari)
-  window.addEventListener('pointerdown', unlock, true);
-  window.addEventListener('touchend', unlock, { capture: true, passive: true });
-  window.addEventListener('keydown', unlock, true);
+  arm();
   if (autostart) {
     const tryStart = setInterval(() => { if (audio.state === 'waiting') { clearInterval(tryStart); unlock(); } }, 50);
   }
+  return settle;
 }
 
 // Keep the phone screen awake during Story scenes and replays (requires HTTPS)
@@ -968,20 +1005,29 @@ function setupWakeLock() {
     if (!active || document.visibilityState !== 'visible' || lock) return;
     try {
       lock = await navigator.wakeLock.request('screen');
-      lock.addEventListener('release', () => { lock = null; });
+      gesture(false);
+      lock.addEventListener('release', () => { lock = null; gesture(active); });
     } catch { /* ignored: non-HTTPS, low battery, or needs gesture */ }
   };
   const onVis = () => { if (document.visibilityState === 'visible') acquire(); };
   const onGesture = () => { acquire(); };
+  // a touch asks again, but only while there is no lock to ask for: not on every touch of a game
+  let listening = false;
+  const gesture = (on) => {
+    if (on === listening) return;
+    listening = on;
+    if (on) window.addEventListener('pointerdown', onGesture, { capture: true, passive: true });
+    else window.removeEventListener('pointerdown', onGesture, true);
+  };
   const release = () => {
     active = false;
     document.removeEventListener('visibilitychange', onVis);
-    window.removeEventListener('pointerdown', onGesture, true);
+    gesture(false);
     window.removeEventListener('pagehide', release);
     if (lock) { lock.release().catch(() => {}); lock = null; }
   };
   document.addEventListener('visibilitychange', onVis);
-  window.addEventListener('pointerdown', onGesture, { capture: true, passive: true });
+  gesture(true);
   window.addEventListener('pagehide', release);
   acquire();
   return release;
@@ -1011,7 +1057,7 @@ function wireKeyboardPause({ pagePause, pageHeld, gamePaused }) {
   window.addEventListener('keydown', (e) => {
     if (!e.isTrusted || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
     let c;
-    try { c = loadControls(); } catch { return; }
+    try { c = currentControls(); } catch { return; } // kept parsed (lib/controls-model.js): this runs at every key press
     // the keys the game has as Pause: those of Controls, and Esc as well while no action has it
     const escToo = e.code === PAGE_PAUSE && !Object.values(c.keys).some((ks) => Array.isArray(ks) && ks.includes(PAGE_PAUSE));
     if (!keysOf(c, 'PAUSE').includes(e.code) && !escToo) return;
@@ -1189,6 +1235,24 @@ function wireMobileUi({ touch, pages, fullscreen, pause, gamePaused = () => null
     autoLandscapeFs = true;
     fullscreen.enter();
   };
+  // Browsers require a user gesture for requestFullscreen: auto-enter on the first touch in
+  // landscape. The two listeners for that are on the page only where a touch could do it (the
+  // phone layout in landscape, full screen there to enter, not entered, not declined): never on
+  // a desktop, and not through a fight played in full screen.
+  let fsGesture = false;
+  const syncFsGesture = () => {
+    const want = allowAutoFs && !userDeclinedFs && document.body.classList.contains('mobile-landscape')
+      && fullscreenAvailable($('stage')) && !isInFullscreen();
+    if (want === fsGesture) return;
+    fsGesture = want;
+    if (want) {
+      window.addEventListener('pointerdown', tryEnterLandscapeFs, { capture: true, passive: true });
+      window.addEventListener('touchend', tryEnterLandscapeFs, { capture: true, passive: true });
+    } else {
+      window.removeEventListener('pointerdown', tryEnterLandscapeFs, true);
+      window.removeEventListener('touchend', tryEnterLandscapeFs, true);
+    }
+  };
   const syncLandscapeFs = () => {
     const landscape = document.body.classList.contains('mobile-landscape');
     if (landscape && !wasLandscape) {
@@ -1202,6 +1266,7 @@ function wireMobileUi({ touch, pages, fullscreen, pause, gamePaused = () => null
       if (autoLandscapeFs && isInFullscreen()) fullscreen.exit();
       autoLandscapeFs = false;
     }
+    syncFsGesture();
   };
   if (fsBtn) {
     fsBtn.addEventListener('click', () => {
@@ -1209,6 +1274,7 @@ function wireMobileUi({ touch, pages, fullscreen, pause, gamePaused = () => null
       else { userDeclinedFs = false; }
       closeDrawer(true);
       fullscreen.toggle();
+      syncFsGesture();
     });
   }
   const onFsChange = () => {
@@ -1217,14 +1283,14 @@ function wireMobileUi({ touch, pages, fullscreen, pause, gamePaused = () => null
       autoLandscapeFs = false;
     }
     syncFullscreenBtn();
+    syncFsGesture();
     // Refit gutters & canvas for the new fullscreen viewport dimensions
     requestAnimationFrame(() => fullscreen.layout());
   };
   document.addEventListener('fullscreenchange', onFsChange);
   document.addEventListener('webkitfullscreenchange', onFsChange);
-  // Browsers require a user gesture for requestFullscreen: auto-enter on the first touch in landscape
-  window.addEventListener('pointerdown', tryEnterLandscapeFs, { capture: true, passive: true });
-  window.addEventListener('touchend', tryEnterLandscapeFs, { capture: true, passive: true });
+  // the layout's own classes say when the phone layout is in landscape (layoutCanvas sets them)
+  new MutationObserver(syncFsGesture).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   window.addEventListener('resize', syncLandscapeFs);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', syncLandscapeFs);
   window.addEventListener('orientationchange', () => setTimeout(syncLandscapeFs, 80));
@@ -1477,6 +1543,11 @@ async function main() {
   if (params.get('pace')) env.MBR_PACE = params.get('pace');
   if (params.get('slice') === '0') env.MBR_THREAD_SLICE = '0'; // the battle loader in one piece per step, as before
   if (params.get('sound')) env.MBR_SOUND = params.get('sound') === '0' ? '0' : '1';
+  // ?lowlatency=1: ask the browser for a canvas it shows without waiting for the page's own
+  // compositing (host_web.c, `desynchronized`). A hint: Chrome grants it on some systems (the
+  // picture may then tear), elsewhere it changes nothing; host.lowLatency says which once the
+  // game has started, and the console has the line.
+  if (params.get('lowlatency') === '1') env.MBR_LOW_LATENCY = '1';
 
   const host = makeHost(fs, cfg);
   // Saves are written a quarter of a second behind (lib/vfs.js autoFlushMs). Write what is
@@ -1526,15 +1597,16 @@ async function main() {
   }
   host.onDisplayMode = fullscreen.gameMode; // the game's own full-screen setting (runtime/host_display.c)
   const audioCfg = cfg.audio || {};
+  let soundSettle = () => {}; // wireSound's rule for its gesture listeners, applied at every change of the output's state
   const audio = createAudioOutput({
     workletUrl: new URL('./lib/audio-worklet.js', import.meta.url).href,
     latency: Number(params.get('audioLatency') || audioCfg.latency || prefs.audioLatency) / 1000,
     mute: params.get('mute') === '1' || !!audioCfg.mute,
     volume: prefs.volume,
-    onState: soundUi,
+    onState: (a) => { soundUi(a); soundSettle(); },
   });
   host.audio = audio;
-  wireSound(audio, !!audioCfg.autostart);
+  soundSettle = wireSound(audio, !!audioCfg.autostart);
   const stderr = [];
   let exitCode = null;
   let resolveExit;
@@ -1637,7 +1709,7 @@ async function main() {
   const onFrame = host.onFrame;
   const keys = (cfg.keys || []).slice().sort((a, b) => a.frame - b.frame);
   const watchFightLoad = fightLoading(host, loading);
-  host.onFrame = (frame, presented, t) => {
+  host.onFrame = (frame, presented, t, shown) => {
     watchFightLoad(frame);
     if (firstFrame === null) {
       firstFrame = t;
@@ -1673,7 +1745,7 @@ async function main() {
       const k = keys.shift();
       window.dispatchEvent(new KeyboardEvent(k.down ? 'keydown' : 'keyup', { code: k.code, bubbles: true, cancelable: true }));
     }
-    onFrame(frame, presented, t);
+    onFrame(frame, presented, t, shown);
   };
   try {
     const r = Module._mbr_main(); // a promise in the JSPI build; in the Asyncify build it returns at the first suspension

@@ -8,15 +8,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Liberar espacio en disco del runner (sin tocar Android SDK)
+      - name: 1. Liberar espacio en disco del runner (sin tocar Android SDK)
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h
 
-      - name: Descargar repositorio
+      - name: 2. Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Node.js y Java 21
+      - name: 3. Configurar Node.js 20 y Java 21
         uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -25,22 +25,29 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Preparar archivos web y Capacitor
+      - name: 4. Preparar archivos web y Capacitor (moviendo data/ para ahorrar disco)
         run: |
           mkdir -p www
-          cp -r build data guide lib *.html *.js *.css *.png manifest.webmanifest www/
+          mv build data guide lib www/
+          cp *.html *.js *.css *.png manifest.webmanifest www/
           npm init -y
           npm install @capacitor/core @capacitor/cli @capacitor/android
           npx cap init "Melty Blood ReACT" "com.waifwu.meltyreact" --web-dir www
           npx cap add android
+          # Eliminar www/ una vez copiado dentro de android/app/src/main/assets/public para liberar 1.44 GB
+          rm -rf www
 
-      - name: Configurar pantalla completa (ocultando barras superior e inferior), navegación y sin compresión
+      - name: 5. Configurar pantalla completa, icono real, navegación y memoria de Gradle
         run: |
-          # 1. Copiar icono de 512px
-          mkdir -p android/app/src/main/res/drawable
-          cp icon-512.png android/app/src/main/res/drawable/ic_launcher.png || true
+          # A. Reemplazar icono por icon-512.png en todos los mipmap y quitar adaptativos por defecto
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
+          for dir in android/app/src/main/res/mipmap-*; do
+            rm -f "$dir"/*.png "$dir"/*.webp
+            cp icon-512.png "$dir/ic_launcher.png"
+            cp icon-512.png "$dir/ic_launcher_round.png"
+          done
 
-          # 2. Configurar tema de pantalla completa en styles.xml sin forzar orientación
+          # B. Configurar tema de pantalla completa en styles.xml sin forzar orientación
           cat << 'EOF' > android/app/src/main/res/values/styles.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
@@ -62,10 +69,11 @@ jobs:
           </resources>
           EOF
 
-          # 3. Ocultar barra superior e inferior (modo inmersivo) y mantener navegación interna en MainActivity.java
+          # C. Ocultar barra superior e inferior (modo inmersivo), mantener navegación interna y conservar selector de archivos (.zip saves)
           cat << 'EOF' > android/app/src/main/java/com/waifwu/meltyreact/MainActivity.java
           package com.waifwu.meltyreact;
 
+          import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Message;
@@ -73,11 +81,14 @@ jobs:
           import android.view.WindowInsets;
           import android.view.WindowInsetsController;
           import android.view.WindowManager;
+          import android.webkit.ValueCallback;
           import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
           import com.getcapacitor.BridgeActivity;
+          import com.getcapacitor.BridgeWebChromeClient;
 
           public class MainActivity extends BridgeActivity {
               @Override
@@ -90,16 +101,18 @@ jobs:
                   WebSettings settings = webView.getSettings();
                   settings.setJavaScriptCanOpenWindowsAutomatically(true);
                   settings.setSupportMultipleWindows(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setDatabaseEnabled(true);
 
-                  // Mantener controls.html, settings.html, guide.html y music.html dentro de la misma app
-                  webView.setWebChromeClient(new WebChromeClient() {
+                  // Heredar de BridgeWebChromeClient preserva el selector de archivos (<input type="file"> para importar saves .zip)
+                  webView.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
                       @Override
                       public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
                           WebView newWebView = new WebView(view.getContext());
                           newWebView.setWebViewClient(new WebViewClient() {
                               @Override
-                              public boolean shouldOverrideUrlLoading(WebView v, String url) {
-                                  view.loadUrl(url);
+                              public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
+                                  view.loadUrl(request.getUrl().toString());
                                   return true;
                               }
                           });
@@ -152,7 +165,10 @@ jobs:
           }
           EOF
 
-          # 4. Evitar compresión de bloques .256kNNNN y .wasm en Gradle
+          # D. Subir memoria RAM de Gradle a 4 GB para empaquetar 1.44 GB sin OutOfMemoryError
+          sed -i 's/-Xmx1536m/-Xmx4096m/g' android/gradle.properties || echo "org.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8" >> android/gradle.properties
+
+          # E. Evitar compresión de bloques .256kNNNN y resolver duplicados de kotlin-stdlib
           cat << 'EOF' >> android/app/build.gradle
           android {
               aaptOptions {
@@ -160,9 +176,20 @@ jobs:
                   ignoreAssetsPattern "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
               }
           }
+
+          dependencies {
+              constraints {
+                  implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22") {
+                      because("kotlin-stdlib-jdk7 is now a part of kotlin-stdlib")
+                  }
+                  implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22") {
+                      because("kotlin-stdlib-jdk8 is now a part of kotlin-stdlib")
+                  }
+              }
+          }
           EOF
 
-      - name: Compilar APK de Android
+      - name: 6. Compilar APK de Android
         env:
           ANDROID_HOME: /usr/local/lib/android/sdk
           ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -171,8 +198,9 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Subir APK generado
+      - name: 7. Subir APK generado (sin recomprimir para evitar fallos de memoria/tiempo)
         uses: actions/upload-artifact@v4
         with:
           name: MeltyBloodReACT-FinalTuned-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          compression-level: 0

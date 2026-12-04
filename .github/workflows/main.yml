@@ -8,9 +8,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Liberar espacio en disco del runner
+      - name: Liberar espacio en disco del runner (sin tocar Android SDK)
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h
 
       - name: Descargar repositorio
@@ -24,9 +24,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-
-      - name: Configurar Android SDK
-        uses: android-actions/setup-android@v3
 
       - name: Preparar archivos web y Capacitor
         run: |
@@ -166,6 +163,9 @@ jobs:
           EOF
 
       - name: Compilar APK de Android
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+          ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
         run: |
           cd android
           chmod +x gradlew
